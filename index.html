@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Snowy Night</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #0d0804;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+	<meta name="description" content="Snowy Night - a quiet tilt-shift drive through a snowy winter night">
+</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--false fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<script>
+// 1. GitHub refuses files over 100 MB: index.pck comes in parts and is joined here.
+// 2. Chrome on Windows needs about a second per shader and the engine asks for them one after another. The same shaders are
+//    compiled here in parallel while the files download; the engine then finds them ready in the browser's shader cache.
+(function () {
+	const real = window.fetch.bind(window), PARTS = 3, V = '?v=113318512177751', note = document.createElement('div');
+	note.style.cssText = 'position:fixed;left:0;right:0;bottom:7%;text-align:center;font:15px sans-serif;letter-spacing:1px;color:#e8c08a;pointer-events:none;z-index:9';
+	const say = t => { note.textContent = t; if (!note.parentNode && document.body) document.body.appendChild(note); };
+	async function warm() {
+		const canvas = document.getElementById('canvas');
+		if (window.__nowarm || !window.DecompressionStream || !canvas) return;
+		const res = await real('shaders.gz' + V); if (!res.ok) return;
+		const d = JSON.parse(await new Response(new Blob([await res.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+		const gl = canvas.getContext('webgl2', d.attrs), ext = gl && gl.getExtension('KHR_parallel_shader_compile'); if (!ext) return;  // the engine gets this same context later
+		for (const e of gl.getSupportedExtensions()) if (!/lose_context|debug/.test(e)) gl.getExtension(e);
+		const text = d.src.map(s => s.map(i => d.lines[i]).join('\n')), index = new Map(text.map((t, i) => [t, i])), made = new Map(), pool = new Map(), O = {};
+		for (const f of ['createProgram', 'createShader', 'shaderSource', 'compileShader', 'attachShader', 'bindAttribLocation', 'transformFeedbackVaryings', 'linkProgram', 'getProgramParameter', 'getShaderParameter', 'deleteProgram', 'deleteShader']) O[f] = gl[f].bind(gl);
+		const MAX = Math.max(4, Math.min(24, (navigator.hardwareConcurrency || 8) + 2)), id = (v, f, a, t) => v + '|' + f + '|' + JSON.stringify(a) + '|' + JSON.stringify(t);
+		const shader = (type, i) => { const k = type + ':' + i; if (!made.has(k)) { const s = O.createShader(type); O.shaderSource(s, text[i]); O.compileShader(s); made.set(k, s); } return made.get(k); };
+		const start = n => {
+			const [v, f, a, t] = d.progs[n], p = O.createProgram(); O.attachShader(p, shader(gl.VERTEX_SHADER, v)); O.attachShader(p, shader(gl.FRAGMENT_SHADER, f));
+			for (const [i, name] of a) O.bindAttribLocation(p, i, name); if (t) O.transformFeedbackVaryings(p, t[0], t[1]); O.linkProgram(p);
+			const k = id(v, f, a, t); if (!pool.has(k)) pool.set(k, []); pool.get(k).push(p); return p;
+		};
+		let next = 0, done = 0, busy = [], open; const ready = new Promise(r => open = r), t0 = performance.now();
+		const step = () => {
+			busy = busy.filter(p => { if (gl.isProgram(p) && !O.getProgramParameter(p, ext.COMPLETION_STATUS_KHR)) return true; done++; return false; });
+			while (busy.length < MAX && next < d.progs.length) busy.push(start(next++));
+			if (done < d.need || (busy.length && performance.now() - t0 < 45000)) say('preparing graphics  ' + Math.round(100 * done / d.progs.length) + '%'); else open();  // slow computers finish the rest while playing
+			if (busy.length) setTimeout(step, 12); else { window.__warm = Math.round(performance.now() - t0); open(); made.forEach(s => O.deleteShader(s)); }
+		};
+		// what the engine builds is looked up in the pool; anything unknown goes the normal way
+		const S = new WeakMap(), Q = new WeakMap(), swap = new WeakMap(), q = p => { if (!Q.has(p)) Q.set(p, {s: [], a: [], t: null}); return Q.get(p); }; window.__hit = 0; window.__miss = 0;
+		const kind = new WeakMap(); gl.createShader = k => { const s = O.createShader(k); if (s) kind.set(s, k); return s; };
+		gl.shaderSource = (s, t) => { S.set(s, {t, i: index.get(t), late: false}); O.shaderSource(s, t); };
+		gl.compileShader = s => { const x = S.get(s); if (x && x.i !== undefined) x.late = true; else O.compileShader(s); };
+		gl.getShaderParameter = (s, n) => n === gl.COMPILE_STATUS && S.get(s)?.late ? true : O.getShaderParameter(s, n);
+		gl.attachShader = (p, s) => { q(p).s.push(s); O.attachShader(p, s); };
+		gl.bindAttribLocation = (p, i, n) => { q(p).a.push([i, n]); O.bindAttribLocation(p, i, n); };
+		gl.transformFeedbackVaryings = (p, v, m) => { q(p).t = [v, m]; O.transformFeedbackVaryings(p, v, m); };
+		gl.linkProgram = p => {
+			const x = q(p); let v, f; for (const s of x.s) if (kind.get(s) === gl.VERTEX_SHADER) v = S.get(s); else f = S.get(s);
+			if (window.__rec && v && f) window.__rec.push({v: v.t, f: f.t, a: x.a, t: x.t});
+			if (v && f && v.i !== undefined && f.i !== undefined) { const l = pool.get(id(v.i, f.i, x.a, x.t)); if (l && l.length) { swap.set(p, l.shift()); window.__hit++; return; } }
+			window.__miss++; for (const s of x.s) if (S.get(s)?.late) { O.compileShader(s); S.get(s).late = false; } O.linkProgram(p);
+		};
+		for (const f of ['getProgramParameter', 'getProgramInfoLog', 'getUniformLocation', 'getAttribLocation', 'getActiveUniform', 'getActiveAttrib', 'getUniformBlockIndex', 'getActiveUniformBlockName', 'getActiveUniformBlockParameter', 'uniformBlockBinding', 'getActiveUniforms', 'getUniformIndices', 'getTransformFeedbackVarying', 'getFragDataLocation', 'validateProgram', 'getUniform', 'useProgram']) {
+			const o = gl[f].bind(gl); gl[f] = (p, ...r) => o(p && swap.get(p) || p, ...r);
+		}
+		gl.deleteProgram = p => { const r = p && swap.get(p); if (r) O.deleteProgram(r); O.deleteProgram(p); };
+		step(); await Promise.race([ready, new Promise(r => setTimeout(r, 120000))]);
+	}
+	// the engine asks for these states in every frame and each question stalls until the whole picture is drawn; they are remembered here instead
+	function remember(gl) {
+		let scissor = false, draw = null; const okay = new WeakSet(), t0 = performance.now(), O = {}; for (const f of ['enable', 'disable', 'bindFramebuffer', 'getParameter', 'checkFramebufferStatus', 'deleteFramebuffer']) O[f] = gl[f].bind(gl);
+		gl.enable = x => { if (x === 3089) scissor = true; O.enable(x); }; gl.disable = x => { if (x === 3089) scissor = false; O.disable(x); };
+		gl.bindFramebuffer = (t, f) => { if (t !== 36008) draw = f; O.bindFramebuffer(t, f); }; gl.deleteFramebuffer = f => { if (f && f === draw) draw = null; O.deleteFramebuffer(f); };
+		gl.getParameter = x => x === 3089 ? scissor : x === 36006 ? draw : O.getParameter(x);
+		gl.checkFramebufferStatus = t => { if (draw && okay.has(draw) && performance.now() - t0 > 5000) return 36053; const r = O.checkFramebufferStatus(t); if (r === 36053 && draw) okay.add(draw); return r; };
+	}
+	const canvasGet = HTMLCanvasElement.prototype.getContext, seen = new WeakSet();
+	HTMLCanvasElement.prototype.getContext = function (k, a) { const c = canvasGet.call(this, k, a); if (c && k === 'webgl2' && this.id === 'canvas' && !seen.has(c)) { seen.add(c); remember(c); } return c; };
+	const warmed = warm().catch(e => console.warn('shader preparation skipped: ' + e)).then(() => note.remove());
+	window.fetch = function (what, opt) {
+		const url = typeof what === 'string' ? what : what.url;
+		if (!url.endsWith('index.pck')) return real(what, opt);
+		return real(url + '.0' + V, opt).then(function (first) {
+			if (!first.ok) return first;
+			let k = 0, rd = first.body.getReader();
+			const s = new ReadableStream({
+				async pull(c) {
+					for (;;) {
+						const r = await rd.read();
+						if (!r.done) { c.enqueue(r.value); return; }
+						if (++k >= PARTS) { await warmed; c.close(); return; }
+						const q = await real(url + '.' + k + V, opt);
+						if (!q.ok) { c.error(new Error('part ' + k + ': ' + q.status)); return; }
+						rd = q.body.getReader();
+					}
+				}
+			});
+			return new Response(s, { status: 200, headers: { 'Content-Type': 'application/octet-stream' } });
+		});
+	};
+}());
+</script>
+<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":113318512,"index.wasm":39513091},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+
